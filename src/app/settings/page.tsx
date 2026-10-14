@@ -17,6 +17,7 @@ export default function SettingsPage() {
   const [rollingDays,   setRollingDays]   = useState(String(family?.chart_rolling_days       ?? 3));
   const [formula,       setFormula]       = useState(family?.current_formula || FORMULAS[0]);
   const [saved,         setSaved]         = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
 
   useEffect(() => {
     if (family) {
@@ -116,11 +117,20 @@ export default function SettingsPage() {
           </p>
         </div>
 
+        {confirmSignOut && (
+          <p className="text-sm text-red-500">
+            You need the code <span className="font-mono font-bold">{family.code}</span> to get back in on this device.
+          </p>
+        )}
         <button
-          onClick={signOut}
-          className="text-sm text-muted dark:text-dark-muted hover:text-red-500 dark:hover:text-red-400 transition-colors"
+          onClick={() => {
+            if (confirmSignOut) { signOut(); return; }
+            setConfirmSignOut(true);
+            setTimeout(() => setConfirmSignOut(false), 5000);
+          }}
+          className={`text-sm transition-colors ${confirmSignOut ? 'text-red-500 font-semibold' : 'text-muted dark:text-dark-muted hover:text-red-500 dark:hover:text-red-400'}`}
         >
-          Sign out
+          {confirmSignOut ? 'Tap again to sign out' : 'Sign out'}
         </button>
       </div>
     </div>

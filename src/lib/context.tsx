@@ -3,7 +3,6 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { supabase, isSupabaseConfigured } from './supabase';
 import { Family, Feeding, NewFeeding } from './types';
-import { generateCode } from './utils';
 
 const DEFAULT_FORMULA = 'BabySemp 1';
 
@@ -37,7 +36,7 @@ interface AppState {
   deleteFeeding: (id: string) => Promise<void>;
   importFeedings: (entries: { amount_ml: number; time: Date }[]) => Promise<void>;
   updateSettings: (settings: SettingsUpdate) => Promise<void>;
-  signOut: () => void;
+  signOut: () => Promise<void>;
 }
 
 const AppContext = createContext<AppState | null>(null);
@@ -56,6 +55,40 @@ function saveFamilyCode(code: string) {
 function clearFamilyCode() {
   localStorage.removeItem('familyCode');
   document.cookie = 'familyCode=; max-age=0; path=/; SameSite=Lax';
+}
+
+// Each device signs in anonymously; the database only serves a family's rows to devices
+// that have joined it with its code (see migrations/2026-10-14-a-family-members.sql).
+async function ensureSession(): Promise<void> {
+  const { data, error: sessionError } = await supabase.auth.getSession();
+  if (data.session) return;
+  // A failed refresh (e.g. offline) is not "no session": signing in again would create
+  // a new user and lose this device's memberships.
+  if (sessionError) throw new Error(sessionError.message);
+  const { error } = await supabase.auth.signInAnonymously();
+  if (error) throw new Error(error.message);
+}
+
+async function hasSession(): Promise<boolean> {
+  const { data } = await supabase.auth.getSession();
+  return Boolean(data.session);
+}
+
+// Returns the family, or null when the code is wrong. Throws when joining is throttled.
+async function joinByCode(code: string): Promise<Family | null> {
+  await ensureSession();
+  const { data, error } = await supabase.rpc('join_family', { join_code: code.toLowerCase().trim() });
+  if (error) throw new Error(error.message);
+  return data as Family | null;
+}
+
+// The family this device already joined, so it keeps access after the code changes.
+async function memberFamily(): Promise<Family | null> {
+  const { data } = await supabase
+    .from('family_members').select('families(*)')
+    .order('created_at', { ascending: false }).limit(1)
+    .maybeSingle<{ families: Family | null }>();
+  return data?.families ?? null;
 }
 
 function getFamilyCode(): string | null {
@@ -83,30 +116,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const params = new URLSearchParams(window.location.search);
     const codeFromUrl = params.get('family');
     const codeFromStorage = getFamilyCode();
-    const code = codeFromUrl || codeFromStorage;
 
     if (codeFromUrl) {
-      saveFamilyCode(codeFromUrl);
       window.history.replaceState({}, '', window.location.pathname);
     }
 
-    if (code) { loadFamily(code); } else { setLoading(false); }
+    loadFamily(codeFromUrl, codeFromStorage);
   }, [configured]);
 
-  async function loadFamily(code: string) {
+  // A code from a shared link wins; otherwise use the family this device already joined,
+  // and only then the saved code (it may be stale if the family's code was changed).
+  async function loadFamily(codeFromUrl: string | null, savedCode: string | null) {
     setLoading(true);
     setError(null);
-    const { data, error: err } = await supabase
-      .from('families').select('*').eq('code', code).single();
+    try {
+      let data: Family | null = null;
+      if (codeFromUrl) data = await joinByCode(codeFromUrl);
+      if (!data && await hasSession()) data = await memberFamily();
+      if (!data && savedCode && savedCode !== codeFromUrl) data = await joinByCode(savedCode);
 
-    if (err || !data) {
-      clearFamilyCode();
-      setError('Family not found');
-      setLoading(false);
-      return;
+      if (data) {
+        setFamily(data);
+        saveFamilyCode(data.code);
+      } else {
+        clearFamilyCode();
+        if (codeFromUrl || savedCode) setError('Family not found');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load family');
     }
-    setFamily(data);
-    saveFamilyCode(code);
     setLoading(false);
   }
 
@@ -166,23 +204,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [family?.id]);
 
   const createFamily = useCallback(async (): Promise<string> => {
-    const code = generateCode();
+    await ensureSession();
     const { data, error: err } = await supabase
-      .from('families')
-      .insert({ code, current_formula: DEFAULT_FORMULA })
-      .select().single();
+      .rpc('create_family', { formula: DEFAULT_FORMULA }).maybeSingle<Family>();
     if (err || !data) throw new Error('Failed to create family');
     setFamily(data);
-    saveFamilyCode(code);
-    return code;
+    saveFamilyCode(data.code);
+    return data.code;
   }, []);
 
+  // Throws when joining is throttled after too many wrong codes.
   const joinFamily = useCallback(async (code: string): Promise<boolean> => {
-    const normalized = code.toLowerCase().trim();
-    const { data } = await supabase.from('families').select('*').eq('code', normalized).single();
+    const data = await joinByCode(code);
     if (!data) return false;
     setFamily(data);
-    saveFamilyCode(normalized);
+    saveFamilyCode(data.code);
     return true;
   }, []);
 
@@ -260,8 +296,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (data) setFamily(data);
   }, [family]);
 
-  const signOut = useCallback(() => {
+  const signOut = useCallback(async () => {
     clearFamilyCode();
+    await supabase.auth.signOut();
     setFamily(null);
     setFeedings([]);
   }, []);

@@ -24,9 +24,10 @@ export function Onboarding() {
     if (!code.trim()) return;
     setLoading(true);
     setError('');
-    const ok = await joinFamily(code);
-    if (!ok) {
-      setError('Family code not found');
+    try {
+      if (!await joinFamily(code)) setError('Family code not found');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to join family');
     }
     setLoading(false);
   }

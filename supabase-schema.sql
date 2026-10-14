@@ -59,11 +59,8 @@ alter table feedings enable row level security;
 alter table sleep_events enable row level security;
 alter table sleep_excluded_days enable row level security;
 
--- RLS policies (public access via anon key - auth is via family code)
-create policy "Allow all on families" on families for all using (true) with check (true);
-create policy "Allow all on feedings" on feedings for all using (true) with check (true);
-create policy "Allow all on sleep_events" on sleep_events for all using (true) with check (true);
-create policy "Allow all on sleep_excluded_days" on sleep_excluded_days for all using (true) with check (true);
+-- RLS policies: devices sign in anonymously and only see families they joined with the code.
+-- Run migrations/2026-10-14-a-family-members.sql after this file and enable anonymous sign-ins under Authentication.
 
 -- Enable realtime
 alter publication supabase_realtime add table feedings;

@@ -9,16 +9,16 @@ alter table feedings add column if not exists is_food boolean not null default f
 --    Older "~" entries keep is_estimate.
 update feedings
 set is_food = true, is_estimate = false
-where family_id = '63bf5256-3388-480c-9800-ecd5e87fa9bb'
+where family_id = '<family-id>'
   and is_estimate
   and time >= '2026-08-30T00:00:00+02:00';
 
 -- 3. Formula switch BabySemp 1 -> BabySemp 2 around mid-August (cutoff 2026-08-15 local time).
 update feedings
 set formula = 'BabySemp 2'
-where family_id = '63bf5256-3388-480c-9800-ecd5e87fa9bb'
+where family_id = '<family-id>'
   and time >= '2026-08-15T00:00:00+02:00';
 
 update families
 set current_formula = 'BabySemp 2'
-where code = '8j8hap';
+where code = '<family-code>';
