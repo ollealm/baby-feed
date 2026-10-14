@@ -16,6 +16,11 @@ drop policy if exists "Allow all on feedings" on feedings;
 drop policy if exists "Allow all on sleep_events" on sleep_events;
 drop policy if exists "Allow all on sleep_excluded_days" on sleep_excluded_days;
 
+-- Members may change settings, but not id or code.
+revoke update on families from anon, authenticated;
+grant update (default_amount_ml, feeding_interval_minutes, feeding_span_minutes,
+  day_break_hour, current_formula, chart_rolling_days) on families to authenticated;
+
 -- 3. Every code was readable by anyone until now, so give every family a new 10-character code.
 -- Find yours afterwards under Settings in the app.
 update families set code = public.random_family_code();

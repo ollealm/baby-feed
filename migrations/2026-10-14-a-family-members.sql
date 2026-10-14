@@ -92,10 +92,6 @@ grant execute on function public.create_family(text) to authenticated;
 drop policy if exists "Members read family" on families;
 create policy "Members read family" on families
   for select to authenticated using (public.is_family_member(id));
--- Members may change settings, but not id or code.
-revoke update on families from anon, authenticated;
-grant update (default_amount_ml, feeding_interval_minutes, feeding_span_minutes,
-  day_break_hour, current_formula, chart_rolling_days) on families to authenticated;
 drop policy if exists "Members update family" on families;
 create policy "Members update family" on families
   for update to authenticated using (public.is_family_member(id)) with check (public.is_family_member(id));
