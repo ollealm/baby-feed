@@ -21,7 +21,8 @@ export function SleepHistory({ analysis, dayBreakHour, rollingDays }: { analysis
 
   const label = (start: number) => new Date(start).toLocaleDateString('sv-SE', { month: 'short', day: 'numeric' });
 
-  const chartDays = [...days].reverse().map(d => ({
+  // Days with nothing tracked are left off the chart
+  const chartDays = [...days].reverse().filter(d => d.nightMs !== null || d.napMs !== null).map(d => ({
     label: label(d.start),
     nightMs: d.nightMs,
     napMs: d.napMs,

@@ -11,10 +11,13 @@ export interface SleepChartDay {
   nightWakings: number | null;
 }
 
-// Like the feeding chart's rolling average, but unknown days are skipped instead of counted as zero
+// Rolling average over the last `window` known values: untracked days are skipped, so a gap
+// in tracking doesn't pull the line to zero
 function rollingAvg(values: (number | null)[], window: number): number[] {
-  return values.map((_, i) => {
-    const slice = values.slice(Math.max(0, i - window + 1), i + 1).filter((v): v is number => v !== null);
+  const known: number[] = [];
+  return values.map(v => {
+    if (v !== null) known.push(v);
+    const slice = known.slice(-window);
     return slice.length ? slice.reduce((a, b) => a + b, 0) / slice.length : 0;
   });
 }
