@@ -41,13 +41,17 @@ export interface SleepDay {
   key: string;
   /** Day break that starts this day */
   start: number;
+  /** Naps marked as not tracked */
   excluded: boolean;
   /** Morning wake-up: end of the night before */
   wakeUp: number | null;
   /** Start of the night after */
   bedtime: number | null;
   naps: SleepSession[];
-  /** null when the day is excluded or untracked */
+  /**
+   * null unless the naps are known to be complete: not excluded, morning wake-up and bedtime
+   * logged (bedtime not needed today), and no sleep or wake-up missing its other half in between
+   */
   napMs: number | null;
   napCount: number | null;
   /** Sleep during the night after, once that night is over */
@@ -55,7 +59,7 @@ export interface SleepDay {
   nightWakings: number | null;
   longestStretch: number | null;
   totalMs: number | null;
-  /** Wake-up → nap → … → bedtime gaps; empty when excluded */
+  /** Wake-up → nap → … → bedtime gaps; empty when excluded or a nap is missing its start or end */
   awakeWindows: number[];
 }
 
@@ -82,6 +86,8 @@ function pairSessions(events: SleepEvent[], now: number) {
   // Wake events keyed to the session they end, so the list can label them
   const sessionOfWake = new Map<string, SleepSession>();
   const eventInfo = new Map<string, SleepEventInfo>();
+  // Times of sleeps without a wake-up and wake-ups without a sleep: a nap is missing there
+  const unpaired: number[] = [];
 
   let pendingSleep: SleepEvent | null = null;
   let lastWake: SleepEvent | null = null;
@@ -90,7 +96,10 @@ function pairSessions(events: SleepEvent[], now: number) {
     const t = new Date(e.time).getTime();
     if (e.kind === 'sleep') {
       // Two sleeps in a row: the earlier one never got a wake-up
-      if (pendingSleep) eventInfo.set(pendingSleep.id, { kind: 'unpaired' });
+      if (pendingSleep) {
+        eventInfo.set(pendingSleep.id, { kind: 'unpaired' });
+        unpaired.push(new Date(pendingSleep.time).getTime());
+      }
       eventInfo.set(e.id, lastWake && !pendingSleep
         ? { kind: 'awake', ms: t - new Date(lastWake.time).getTime() }
         : { kind: 'none' });
@@ -109,6 +118,7 @@ function pairSessions(events: SleepEvent[], now: number) {
       } else {
         // Two wakes in a row (the very first event may simply be a wake-up)
         eventInfo.set(e.id, lastWake ? { kind: 'unpaired' } : { kind: 'none' });
+        if (lastWake) unpaired.push(t);
       }
       pendingSleep = null;
       lastWake = e;
@@ -125,7 +135,7 @@ function pairSessions(events: SleepEvent[], now: number) {
     });
   }
 
-  return { sessions, sessionOfWake, eventInfo };
+  return { sessions, sessionOfWake, eventInfo, unpaired };
 }
 
 /** Indices of the sessions making up the night around a day break, or null. */
@@ -188,7 +198,7 @@ export function analyzeSleep(
 ): SleepAnalysis {
   const now = nowDate.getTime();
   const feedTimes = [...feedingTimes].sort((a, b) => a - b);
-  const { sessions, sessionOfWake, eventInfo } = pairSessions(events, now);
+  const { sessions, sessionOfWake, eventInfo, unpaired } = pairSessions(events, now);
 
   const todayStart = getDayStart(nowDate, dayBreakHour);
   if (events.length === 0) {
@@ -232,7 +242,12 @@ export function analyzeSleep(
     const wakeUp = before && before.complete ? before.end : null;
     const bedtime = after ? after.start : null;
     const naps = sessions.filter(s => !s.night && s.start >= start && s.start < end);
-    const tracked = wakeUp !== null || bedtime !== null || naps.length > 0;
+    const isToday = end > now;
+    // A nap with a missing sleep or wake-up between wake-up and bedtime can't be measured
+    const napGap = unpaired.some(t => t > (wakeUp ?? start) && t < (bedtime ?? end));
+    // Without the morning wake-up (or, for a finished day, bedtime) naps may have gone unlogged
+    const awakeKnown = !excluded && wakeUp !== null && !napGap;
+    const napsKnown = awakeKnown && (bedtime !== null || isToday);
 
     const nightDone = after && after.complete;
     const nightMs = nightDone ? after.chain.reduce((sum, s) => sum + (s.end - s.start), 0) : null;
@@ -244,10 +259,10 @@ export function analyzeSleep(
           return points.slice(1).map((t, k) => t - points[k]);
         })
       : [];
-    const napMs = excluded || !tracked ? null : naps.reduce((sum, s) => sum + (s.end - s.start), 0);
+    const napMs = napsKnown ? naps.reduce((sum, s) => sum + (s.end - s.start), 0) : null;
 
     const awakeWindows: number[] = [];
-    if (!excluded && wakeUp !== null) {
+    if (awakeKnown) {
       let prevEnd: number | null = wakeUp;
       for (const nap of naps) {
         if (prevEnd !== null) awakeWindows.push(nap.start - prevEnd);
@@ -337,7 +352,7 @@ function typicalBedtimeOffset(days: SleepDay[]): number | null {
 }
 
 export function typicalNapMs(days: SleepDay[]): number | null {
-  return median(recentDays(days, TYPICAL_DAYS).filter(d => !d.excluded).flatMap(d => d.naps.map(s => s.end - s.start)));
+  return median(recentDays(days, TYPICAL_DAYS).filter(d => d.napMs !== null).flatMap(d => d.naps.map(s => s.end - s.start)));
 }
 
 /** Usual length of the n-th awake window of the day (0 = after morning wake-up). */
@@ -348,9 +363,9 @@ export function typicalAwakeWindow(days: SleepDay[], index: number): number | nu
   return median(recent.flatMap(d => d.awakeWindows));
 }
 
-/** Average of a per-day value over the last n full days, skipping days where it's unknown. */
+/** Average of a per-day value over the last n full days where it's known (untracked days are skipped). */
 export function averageOver(days: SleepDay[], n: number, pick: (d: SleepDay) => number | null): number | null {
-  return mean(recentDays(days, n).map(pick).filter((v): v is number => v !== null));
+  return mean(days.slice(1).map(pick).filter((v): v is number => v !== null).slice(0, n));
 }
 
 /** Nap time between the day break and the same time of day, on a given day. */
@@ -359,7 +374,7 @@ export function napMsUntil(day: SleepDay, elapsed: number): number {
   return day.naps.reduce((sum, s) => sum + Math.max(0, Math.min(s.end, cutoff) - s.start), 0);
 }
 
-/** Average nap time up to this time of day over the last n full days. */
+/** Average nap time up to this time of day over the last n full days with known naps. */
 export function averageNapMsAtThisTime(days: SleepDay[], n: number, elapsed: number): number | null {
-  return mean(recentDays(days, n).filter(d => d.napMs !== null).map(d => napMsUntil(d, elapsed)));
+  return mean(days.slice(1).filter(d => d.napMs !== null).slice(0, n).map(d => napMsUntil(d, elapsed)));
 }

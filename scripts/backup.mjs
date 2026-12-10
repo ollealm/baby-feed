@@ -20,6 +20,7 @@ const TABLES = {
   feedings: 'id',
   sleep_events: 'id',
   sleep_excluded_days: 'family_id,day',
+  feeding_excluded_days: 'family_id,day',
 };
 const PAGE = 1000;
 

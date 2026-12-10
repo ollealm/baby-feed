@@ -1,7 +1,7 @@
 'use client';
 
 import { Feeding } from '@/lib/types';
-import { getDayStart } from '@/lib/utils';
+import { getDayStart, localDateKey } from '@/lib/utils';
 import { FeedingPattern } from '@/lib/feedingPatterns';
 
 const DAY_MINUTES = 24 * 60;
@@ -22,6 +22,8 @@ interface FeedingRhythmProps {
   patterns?: FeedingPattern[];
   days?: number;
   now?: Date;
+  /** Day keys left out of statistics; their rows are tinted */
+  untrackedDays?: Set<string>;
 }
 
 // Horizontal fraction for a minute-of-day, with the day break hour at the left edge.
@@ -29,7 +31,7 @@ function timeFraction(minute: number, dayBreakHour: number): number {
   return ((minute - dayBreakHour * 60 + DAY_MINUTES) % DAY_MINUTES) / DAY_MINUTES;
 }
 
-export function FeedingRhythm({ feedings, dayBreakHour, patterns = [], days = 30, now }: FeedingRhythmProps) {
+export function FeedingRhythm({ feedings, dayBreakHour, patterns = [], days = 30, now, untrackedDays }: FeedingRhythmProps) {
   const analysisNow = now ?? new Date();
   const todayStart = getDayStart(analysisNow, dayBreakHour);
   const firstDayStart = new Date(todayStart.getTime() - (days - 1) * DAY_MS);
@@ -93,8 +95,24 @@ export function FeedingRhythm({ feedings, dayBreakHour, patterns = [], days = 30
     ));
   });
 
+  // Untracked days, like excluded days in the sleep rhythm
+  const rowH = PLOT_H / days;
+  const untrackedRows = Array.from({ length: days }, (_, i) => {
+    const start = new Date(firstDayStart);
+    start.setDate(start.getDate() + i);
+    return untrackedDays?.has(localDateKey(start)) ? (
+      <rect
+        key={`x-${i}`}
+        x={PAD_LEFT} y={PAD_TOP + i * rowH} width={PLOT_W} height={rowH}
+        className="fill-yellow-400"
+        opacity="0.12"
+      />
+    ) : null;
+  });
+
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto">
+      {untrackedRows}
       {bands}
 
       {hourTicks.map(({ x, label, isMajor }) => (

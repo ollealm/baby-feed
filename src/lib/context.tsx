@@ -24,6 +24,8 @@ type SettingsUpdate = Partial<Pick<Family,
 interface AppState {
   family: Family | null;
   feedings: Feeding[];
+  /** Day keys (YYYY-MM-DD of the day start) whose feedings weren't fully logged */
+  feedingExcludedDays: Set<string>;
   loading: boolean;
   error: string | null;
   configured: boolean;
@@ -34,6 +36,7 @@ interface AppState {
   addFeeding: (data: NewFeeding) => Promise<void>;
   updateFeeding: (id: string, data: FeedingUpdate) => Promise<void>;
   deleteFeeding: (id: string) => Promise<void>;
+  setFeedingDayExcluded: (day: string, excluded: boolean) => Promise<void>;
   importFeedings: (entries: { amount_ml: number; time: Date }[]) => Promise<void>;
   updateSettings: (settings: SettingsUpdate) => Promise<void>;
   signOut: () => Promise<void>;
@@ -105,6 +108,7 @@ function getFamilyCode(): string | null {
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [family, setFamily] = useState<Family | null>(null);
   const [feedings, setFeedings] = useState<Feeding[]>([]);
+  const [feedingExcludedDays, setFeedingExcludedDays] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editingFeeding, setEditingFeeding] = useState<Feeding | null>(null);
@@ -166,6 +170,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (data.length < PAGE) break;
       }
       setFeedings(all);
+
+      const { data: days } = await supabase
+        .from('feeding_excluded_days').select('day')
+        .eq('family_id', family!.id);
+      if (days) setFeedingExcludedDays(new Set(days.map(d => d.day as string)));
     }
     fetchFeedings();
 
@@ -194,6 +203,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'feedings', filter: `family_id=eq.${family.id}` }, (payload) => {
         setFeedings(prev => prev.filter(f => f.id !== (payload.old as Feeding).id));
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'feeding_excluded_days', filter: `family_id=eq.${family.id}` }, (payload) => {
+        setFeedingExcludedDays(prev => new Set(prev).add((payload.new as { day: string }).day));
+      })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'feeding_excluded_days', filter: `family_id=eq.${family.id}` }, (payload) => {
+        setFeedingExcludedDays(prev => {
+          const next = new Set(prev);
+          next.delete((payload.old as { day: string }).day);
+          return next;
+        });
       })
       .subscribe();
 
@@ -272,6 +291,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await supabase.from('feedings').delete().eq('id', id);
   }, []);
 
+  const setFeedingDayExcluded = useCallback(async (day: string, excluded: boolean) => {
+    if (!family) return;
+    // Optimistic: the toggle should respond immediately
+    setFeedingExcludedDays(prev => {
+      const next = new Set(prev);
+      if (excluded) next.add(day); else next.delete(day);
+      return next;
+    });
+    if (excluded) {
+      await supabase.from('feeding_excluded_days').upsert({ family_id: family.id, day });
+    } else {
+      await supabase.from('feeding_excluded_days').delete().eq('family_id', family.id).eq('day', day);
+    }
+  }, [family]);
+
   const importFeedings = useCallback(async (entries: { amount_ml: number; time: Date }[]) => {
     if (!family) return;
     const rows = entries.map(e => ({
@@ -301,13 +335,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await supabase.auth.signOut();
     setFamily(null);
     setFeedings([]);
+    setFeedingExcludedDays(new Set());
   }, []);
 
   return (
     <AppContext.Provider value={{
-      family, feedings, loading, error, configured,
+      family, feedings, feedingExcludedDays, loading, error, configured,
       editingFeeding, setEditingFeeding,
-      createFamily, joinFamily, addFeeding, updateFeeding, deleteFeeding, importFeedings, updateSettings, signOut,
+      createFamily, joinFamily, addFeeding, updateFeeding, deleteFeeding, setFeedingDayExcluded,
+      importFeedings, updateSettings, signOut,
     }}>
       {children}
     </AppContext.Provider>

@@ -1,17 +1,23 @@
 'use client';
 
 import { useApp } from '@/lib/context';
-import { formatDuration, getDayStart } from '@/lib/utils';
-import { feedingKcal, formulaMl, getKcalPer100ml } from '@/lib/nutrition';
+import { formatDuration, getDayStart, localDateKey } from '@/lib/utils';
+import { feedingKcal, getKcalPer100ml } from '@/lib/nutrition';
+import { trackedFeedings, untrackedFeedingDays } from '@/lib/feedingDays';
 import { Feeding } from '@/lib/types';
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
-function avgInterval(feeds: Feeding[]): number {
-  if (feeds.length < 2) return 0;
-  const times = feeds.map(f => new Date(f.time).getTime()).sort((a, b) => a - b);
-  return (times[times.length - 1] - times[0]) / (times.length - 1);
+interface Span { start: number; end: number }
+
+/** Average gap between consecutive feeds, not counting gaps across untracked days. */
+function avgInterval(feeds: Feeding[], spans: Span[]): number {
+  const gaps = spans.flatMap(({ start, end }) => {
+    const times = feeds.map(f => new Date(f.time).getTime()).filter(t => t >= start && t < end).sort((a, b) => a - b);
+    return times.slice(1).map((t, i) => t - times[i]);
+  });
+  return gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : 0;
 }
 
 function perDay(count: number, days: number): string {
@@ -19,20 +25,55 @@ function perDay(count: number, days: number): string {
 }
 
 export function Stats() {
-  const { feedings, family } = useApp();
+  const { feedings, feedingExcludedDays, family } = useApp();
 
   if (!family || feedings.length === 0) return null;
 
+  const dayBreak = family.day_break_hour;
   const now = new Date();
-  const todayStart = getDayStart(now, family.day_break_hour);
+  const todayStart = getDayStart(now, dayBreak);
   const elapsedToday = now.getTime() - todayStart.getTime();
+  const oldest = new Date(feedings[feedings.length - 1].time).getTime();
+
+  // Untracked days are skipped: "3 days" means the last 3 days that were tracked
+  const untracked = untrackedFeedingDays(feedings, feedingExcludedDays, dayBreak, now);
+  const counted = trackedFeedings(feedings, untracked, dayBreak);
+
+  /** Starts of tracked days, newest first, from today back to the first logged day. */
+  function trackedDayStarts(includeToday: boolean): Date[] {
+    const starts: Date[] = [];
+    const d = new Date(todayStart);
+    if (!includeToday) d.setDate(d.getDate() - 1);
+    for (; d.getTime() + DAY > oldest; d.setDate(d.getDate() - 1)) {
+      if (!untracked.has(localDateKey(d))) starts.push(new Date(d));
+    }
+    return starts;
+  }
+
+  /** The most recent `hours` of tracked time, as spans (so a rolling window skips untracked days). */
+  function trackedSpans(hours: number): { spans: Span[]; days: number } {
+    let need = hours * HOUR;
+    const spans: Span[] = [];
+    for (const start of trackedDayStarts(true)) {
+      if (need <= 0) break;
+      const next = new Date(start);
+      next.setDate(next.getDate() + 1);
+      const end = Math.min(next.getTime(), now.getTime());
+      const take = Math.min(end - start.getTime(), need);
+      spans.push({ start: end - take, end });
+      need -= take;
+    }
+    return { spans, days: (hours * HOUR - need) / DAY };
+  }
 
   function calcStats(hours: number) {
-    const cutoff = new Date(now.getTime() - hours * HOUR);
-    const feeds = feedings.filter(f => new Date(f.time) >= cutoff);
+    const { spans, days } = trackedSpans(hours);
+    const feeds = counted.filter(f => {
+      const t = new Date(f.time).getTime();
+      return spans.some(s => t >= s.start && t < s.end);
+    });
     const bottles = feeds.filter(f => !f.is_food);
     const meals = feeds.filter(f => f.is_food);
-    const days = hours / 24;
     const norm = (v: number) => Math.round(days > 1 ? v / days : v);
 
     const totalMl = bottles.reduce((s, f) => s + f.amount_ml, 0);
@@ -41,43 +82,31 @@ export function Stats() {
 
     return {
       formulaMl: norm(totalMl),
-      formulaKcal: norm(totalKcal - foodKcal),
       foodKcal: norm(foodKcal),
       totalKcal: norm(totalKcal),
       avgBottle: bottles.length ? Math.round(totalMl / bottles.length) : 0,
       avgMeal: meals.length ? Math.round(foodKcal / meals.length) : 0,
-      interval: avgInterval(feeds),
-      bottleInterval: avgInterval(bottles),
+      interval: avgInterval(feeds, spans),
+      bottleInterval: avgInterval(bottles, spans),
       bottles: perDay(bottles.length, days),
       meals: perDay(meals.length, days),
       feeds: perDay(feeds.length, days),
     };
   }
 
-  // Average intake up to the current time of day, over the past N days
-  function calcAtThisTime(daysBack: number, valueOf: (f: Feeding) => number): number {
-    let total = 0;
-    for (let d = 1; d <= daysBack; d++) {
-      const pastDayStart = todayStart.getTime() - d * DAY;
-      const pastCutoff = pastDayStart + elapsedToday;
-      total += feedings
-        .filter(f => { const t = new Date(f.time).getTime(); return t >= pastDayStart && t <= pastCutoff; })
-        .reduce((s, f) => s + valueOf(f), 0);
-    }
-    return Math.round(total / daysBack);
-  }
-
-  // Average intake in the coming hour (same time window on past days)
-  function calcNextHour(daysBack: number, valueOf: (f: Feeding) => number): number {
-    let total = 0;
-    for (let d = 1; d <= daysBack; d++) {
-      const windowStart = todayStart.getTime() - d * DAY + elapsedToday;
-      const windowEnd = windowStart + HOUR;
-      total += feedings
+  // Average over the last N tracked days of the intake between two offsets from the day start
+  const pastDays = trackedDayStarts(false);
+  function calcWindow(daysBack: number, from: number, to: number): number | null {
+    const days = pastDays.slice(0, daysBack);
+    if (days.length === 0) return null;
+    const total = days.reduce((sum, start) => {
+      const windowStart = start.getTime() + from;
+      const windowEnd = start.getTime() + to;
+      return sum + counted
         .filter(f => { const t = new Date(f.time).getTime(); return t >= windowStart && t < windowEnd; })
-        .reduce((s, f) => s + valueOf(f), 0);
-    }
-    return Math.round(total / daysBack);
+        .reduce((s, f) => s + feedingKcal(f), 0);
+    }, 0);
+    return Math.round(total / days.length);
   }
 
   const todayFeeds = feedings.filter(f => new Date(f.time) >= todayStart);
@@ -88,21 +117,22 @@ export function Stats() {
   const d10 = calcStats(240);
 
   const windows = [1, 3, 10] as const;
-  const atKcal = windows.map(d => calcAtThisTime(d, feedingKcal));
-  const nextKcal = windows.map(d => calcNextHour(d, feedingKcal));
-  const nextMl = windows.map(d => calcNextHour(d, formulaMl));
+  // Up to now (inclusive), and the coming hour, at the same time of day on past days
+  const atKcal = windows.map(d => calcWindow(d, 0, elapsedToday + 1));
+  const nextKcal = windows.map(d => calcWindow(d, elapsedToday, elapsedToday + HOUR));
 
   // kcal expressed as ml of the current formula, so the kcal delta reads as "one more/less bottle of X ml"
   const kcalToMl = (kcal: number) => Math.round(kcal * 100 / getKcalPer100ml(family!.current_formula));
 
-  function deltaCell(today: number, usual: number, unit: string) {
+  function deltaCell(today: number, usual: number | null, unit: string) {
+    if (usual === null) return '—';
     const delta = today - usual;
     const cls = delta < 0 ? 'text-amber-600 dark:text-amber-500' : 'text-emerald-600 dark:text-emerald-500';
     return <span className={cls}>{delta >= 0 ? '+' : '−'}{Math.abs(delta)} {unit}</span>;
   }
 
   const dur = (ms: number) => ms > 0 ? formatDuration(ms) : '—';
-  const triple = (vals: readonly number[], unit: string) => vals.map(v => `${v} ${unit}`) as [string, string, string];
+  const triple = (vals: readonly (number | null)[], unit: string) => vals.map(v => v !== null ? `${v} ${unit}` : '—') as Cells;
 
   return (
     <div className="mt-8">
@@ -122,12 +152,11 @@ export function Stats() {
           <tbody>
             <Row label={`At this time (${todayKcal} kcal)`} values={triple(atKcal, 'kcal')} />
             <Row label="Delta" values={atKcal.map(v => deltaCell(todayKcal, v, 'kcal')) as Cells} />
-            <Row label="Delta as formula" values={atKcal.map(v => deltaCell(kcalToMl(todayKcal), kcalToMl(v), 'ml')) as Cells} />
+            <Row label="Delta as formula" values={atKcal.map(v => deltaCell(kcalToMl(todayKcal), v !== null ? kcalToMl(v) : null, 'ml')) as Cells} />
             <Row label="Next hour (total)" values={triple(nextKcal, 'kcal')} />
-            <Row label="Next hour (formula)" values={triple(nextMl, 'ml')} />
+            <Row label="Next hour (as formula)" values={triple(nextKcal.map(v => v !== null ? kcalToMl(v) : null), 'ml')} />
 
             <Row label="Formula" values={triple([d1.formulaMl, d3.formulaMl, d10.formulaMl], 'ml')} divider />
-            <Row label="Formula" values={triple([d1.formulaKcal, d3.formulaKcal, d10.formulaKcal], 'kcal')} />
             <Row label="Food" values={triple([d1.foodKcal, d3.foodKcal, d10.foodKcal], 'kcal')} />
             <Row label="Total" values={triple([d1.totalKcal, d3.totalKcal, d10.totalKcal], 'kcal')} />
 
@@ -143,6 +172,9 @@ export function Stats() {
           </tbody>
         </table>
       </div>
+      <p className="text-xs text-muted dark:text-dark-muted mt-1">
+        Days that weren&apos;t tracked are skipped.
+      </p>
     </div>
   );
 }

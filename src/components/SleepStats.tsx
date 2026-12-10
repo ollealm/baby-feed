@@ -72,7 +72,7 @@ export function SleepStats({ analysis, now }: { analysis: SleepAnalysis; now: Da
         </table>
       </div>
       <p className="text-xs text-muted dark:text-dark-muted mt-1">
-        Full days only. Night is the one following each day.
+        Last full days where each value was tracked. Night is the one following each day.
       </p>
     </div>
   );

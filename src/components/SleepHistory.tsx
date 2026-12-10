@@ -6,19 +6,10 @@ import { formatDuration, formatTime } from '@/lib/utils';
 import { SleepAnalysis } from '@/lib/sleep';
 import { SleepChart } from './SleepChart';
 import { SleepRhythm } from './SleepRhythm';
+import { EyeIcon } from './EyeIcon';
 
 const LIST_PREVIEW_DAYS = 14;
 const RHYTHM_DAYS = 30;
-
-function EyeIcon({ off }: { off: boolean }) {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-      <circle cx="12" cy="12" r="3" />
-      {off && <line x1="2" y1="2" x2="22" y2="22" />}
-    </svg>
-  );
-}
 
 export function SleepHistory({ analysis, dayBreakHour, rollingDays }: { analysis: SleepAnalysis; dayBreakHour: number; rollingDays: number }) {
   const { setDayExcluded } = useSleep();

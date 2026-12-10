@@ -2,21 +2,24 @@
 
 import { useState } from 'react';
 import { useApp } from '@/lib/context';
-import { getDayStart } from '@/lib/utils';
+import { getDayStart, localDateKey } from '@/lib/utils';
 import { feedingKcal } from '@/lib/nutrition';
 import { analyzeFeedingPatterns } from '@/lib/feedingPatterns';
+import { trackedFeedings, untrackedFeedingDays } from '@/lib/feedingDays';
 import { Chart, ChartDay } from './Chart';
 import { FeedingRhythm } from './FeedingRhythm';
+import { EyeIcon } from './EyeIcon';
 
 const LIST_PREVIEW_DAYS = 14;
 const RHYTHM_DAYS = 30;
 
 interface DayData extends ChartDay {
+  key: string;
   date: Date;
 }
 
 export function History() {
-  const { feedings, family } = useApp();
+  const { feedings, feedingExcludedDays, setFeedingDayExcluded, family } = useApp();
   const [showAllDays, setShowAllDays] = useState(false);
   const [analysisNow] = useState(() => new Date());
 
@@ -34,10 +37,11 @@ export function History() {
     // Exclude the current (ongoing) day
     if (dayStart.getTime() >= todayStart.getTime()) continue;
 
-    const key = dayStart.toISOString().slice(0, 10);
+    const key = localDateKey(dayStart);
 
     if (!dayMap.has(key)) {
       dayMap.set(key, {
+        key,
         date: dayStart,
         label: dayStart.toLocaleDateString('sv-SE', { month: 'short', day: 'numeric' }),
         formulaKcal: 0,
@@ -61,11 +65,12 @@ export function History() {
   const days = Array.from(dayMap.values())
     .sort((a, b) => b.date.getTime() - a.date.getTime());
 
-  // Chart: oldest first for left-to-right time axis
-  const chartDays = [...days].reverse();
+  // Chart: oldest first for left-to-right time axis; untracked days are left out
+  const chartDays = [...days].reverse().filter(d => !feedingExcludedDays.has(d.key));
 
   const rollingDays = family.chart_rolling_days ?? 3;
-  const { patterns } = analyzeFeedingPatterns(feedings, dayBreak, { now: analysisNow });
+  const untracked = untrackedFeedingDays(feedings, feedingExcludedDays, dayBreak, analysisNow);
+  const { patterns } = analyzeFeedingPatterns(trackedFeedings(feedings, untracked, dayBreak), dayBreak, { now: analysisNow });
   const listDays = showAllDays ? days : days.slice(0, LIST_PREVIEW_DAYS);
 
   const col = 'w-14 text-right';
@@ -94,6 +99,7 @@ export function History() {
           patterns={patterns}
           days={RHYTHM_DAYS}
           now={analysisNow}
+          untrackedDays={untracked}
         />
       </div>
 
@@ -105,19 +111,30 @@ export function History() {
             <span className={col}>food</span>
             <span className={col}>total</span>
             <span className={col}>times</span>
+            <span className="w-5" />
           </div>
         </div>
-        {listDays.map(d => (
-          <div key={d.date.toISOString()} className="flex items-center justify-between py-px text-sm">
-            <span>{d.label}</span>
-            <div className="flex items-center gap-2">
-              <span className={`${col} text-muted dark:text-dark-muted`}>{Math.round(d.formulaKcal)}</span>
-              <span className={`${col} text-muted dark:text-dark-muted`}>{Math.round(d.foodKcal)}</span>
-              <span className={`${col} font-semibold`}>{Math.round(d.formulaKcal + d.foodKcal)}</span>
-              <span className={`${col} text-muted dark:text-dark-muted`}>{d.bottles}+{d.meals}</span>
+        {listDays.map(d => {
+          const excluded = feedingExcludedDays.has(d.key);
+          return (
+            <div key={d.key} className={`flex items-center justify-between py-px text-sm ${excluded ? 'opacity-60' : ''}`}>
+              <span>{d.label}</span>
+              <div className="flex items-center gap-2">
+                <span className={`${col} text-muted dark:text-dark-muted`}>{Math.round(d.formulaKcal)}</span>
+                <span className={`${col} text-muted dark:text-dark-muted`}>{Math.round(d.foodKcal)}</span>
+                <span className={`${col} font-semibold`}>{Math.round(d.formulaKcal + d.foodKcal)}</span>
+                <span className={`${col} text-muted dark:text-dark-muted`}>{d.bottles}+{d.meals}</span>
+                <button
+                  onClick={() => setFeedingDayExcluded(d.key, !excluded)}
+                  className={`w-5 flex items-center justify-center ${excluded ? 'text-yellow-600 dark:text-yellow-400' : 'text-gray-300 dark:text-dark-border'}`}
+                  aria-label={excluded ? 'Include day in statistics' : 'Exclude day from statistics'}
+                >
+                  <EyeIcon off={excluded} />
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         {days.length > LIST_PREVIEW_DAYS && (
           <button
             onClick={() => setShowAllDays(!showAllDays)}

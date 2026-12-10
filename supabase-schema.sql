@@ -48,6 +48,14 @@ create table sleep_excluded_days (
   primary key (family_id, day)
 );
 
+-- Days whose feedings weren't fully logged: left out of feeding statistics
+create table feeding_excluded_days (
+  family_id uuid not null references families(id) on delete cascade,
+  day date not null,
+  created_at timestamptz not null default now(),
+  primary key (family_id, day)
+);
+
 -- Indexes
 create index feedings_family_id_time_idx on feedings(family_id, time desc);
 create index sleep_events_family_id_time_idx on sleep_events(family_id, time desc);
@@ -58,6 +66,7 @@ alter table families enable row level security;
 alter table feedings enable row level security;
 alter table sleep_events enable row level security;
 alter table sleep_excluded_days enable row level security;
+alter table feeding_excluded_days enable row level security;
 
 -- RLS policies: devices sign in anonymously and only see families they joined with the code.
 -- Run migrations/2026-10-14-a-family-members.sql after this file and enable anonymous sign-ins under Authentication.
@@ -66,6 +75,7 @@ alter table sleep_excluded_days enable row level security;
 alter publication supabase_realtime add table feedings;
 alter publication supabase_realtime add table sleep_events;
 alter publication supabase_realtime add table sleep_excluded_days;
+alter publication supabase_realtime add table feeding_excluded_days;
 
 -- Migration: add chart_rolling_days (run if table already exists)
 -- alter table families add column if not exists chart_rolling_days integer not null default 3;
@@ -76,3 +86,4 @@ alter publication supabase_realtime add table sleep_excluded_days;
 -- Migration: add is_food (run if table already exists)
 -- alter table feedings add column if not exists is_food boolean not null default false;
 -- Migration: sleep tracking (run if tables don't exist) — see migrations/2026-09-29-sleep.sql
+-- Migration: feeding exclusions — see migrations/2026-12-10-feeding-excluded-days.sql

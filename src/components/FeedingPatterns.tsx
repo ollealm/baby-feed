@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useApp } from '@/lib/context';
 import { Feeding } from '@/lib/types';
 import { feedingKcal } from '@/lib/nutrition';
+import { trackedFeedings, untrackedFeedingDays } from '@/lib/feedingDays';
 import {
   FeedingPattern,
   FeedingPatternAnalysis,
@@ -115,7 +116,7 @@ function DensityStrip({
 }
 
 export function FeedingPatterns() {
-  const { feedings, family } = useApp();
+  const { feedings, feedingExcludedDays, family } = useApp();
   const [analysisNow, setAnalysisNow] = useState(() => new Date());
   const [modeKey, setModeKey] = useState<Mode>('all');
 
@@ -130,7 +131,9 @@ export function FeedingPatterns() {
   if (!family || feedings.length === 0) return null;
 
   const mode = MODES.find((m) => m.key === modeKey)!;
-  const analysis = analyzeFeedingPatterns(feedings.filter(mode.filter), family.day_break_hour, {
+  const untracked = untrackedFeedingDays(feedings, feedingExcludedDays, family.day_break_hour, analysisNow);
+  const tracked = trackedFeedings(feedings, untracked, family.day_break_hour);
+  const analysis = analyzeFeedingPatterns(tracked.filter(mode.filter), family.day_break_hour, {
     now: analysisNow,
     amountOf: mode.amountOf,
   });
